@@ -1,0 +1,11 @@
+{
+  "name": "sam-stablecoin",
+  "private": true,
+  "scripts": {
+    "frontend": "node frontend/serve.cjs"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "@openzeppelin/contracts-upgradeable": "5.4.0"
+  }
+}

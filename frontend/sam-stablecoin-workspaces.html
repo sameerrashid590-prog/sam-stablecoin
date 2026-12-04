@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAMUSD | Sepolia Dashboard</title>
+<style>
+:root{color-scheme:dark;--ink:#eaf2ed;--muted:#a2b6ad;--surface:#14251f;--line:#314c41;--accent:#a7efbd}
+*{box-sizing:border-box}body{margin:0;background:#0b1713;color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:32px 20px 52px}header,.action{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(2rem,6vw,3.5rem);letter-spacing:-.06em;margin:4px 0 20px}h2{font-size:1.15rem;margin:0 0 12px}
+small,.muted,dt{color:var(--muted)}a{color:var(--accent);overflow-wrap:anywhere}button,input,select{font:inherit;border-radius:8px;padding:10px 12px}
+button{border:0;background:var(--accent);color:#123622;font-weight:700;cursor:pointer}button:disabled{opacity:.48;cursor:default}
+input{background:#0b1713;border:1px solid var(--line);color:var(--ink);min-width:0;width:100%;margin:8px 0 12px}
+section{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin-top:12px}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:16px;margin:0}
+dd{margin:4px 0 0;font:600 1.1rem ui-monospace,monospace;overflow-wrap:anywhere}
+#status{min-height:1.5em;margin:12px 0;overflow-wrap:anywhere}.error{color:#ffb3a7}
+.workspace-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+select{background:#0b1713;color:var(--ink);border:1px solid var(--line);max-width:100%}
+#admin{margin-top:12px}#admin dl div{min-width:0}#admin dd{font-size:.85rem}
+#adminStatus{margin:10px 0}#register{margin-top:18px;border-top:1px solid var(--line);padding-top:18px}
+footer{display:flex;flex-wrap:wrap;gap:18px;margin-top:20px}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+</style>
+<script defer src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
+</head>
+<body>
+<main>
+<header><div><small>ETHEREUM SEPOLIA</small><h1>SAMUSD</h1></div><button id="connect" type="button">Connect MetaMask</button></header>
+<div class="workspace-bar"><label for="workspace">Workspace</label><select id="workspace"></select></div>
+<p id="status" role="status" aria-live="polite">Connect your wallet to view your position.</p>
+<section aria-labelledby="position-heading">
+<div class="action"><h2 id="position-heading">Your position</h2><button id="refresh" type="button" disabled>Refresh</button></div>
+<dl>
+<div><dt>Deposited WETH</dt><dd id="collateral">—</dd></div>
+<div><dt>SAMUSD debt</dt><dd id="debt">—</dd></div>
+<div><dt>Available to mint</dt><dd id="available">—</dd></div>
+<div><dt>Wallet WETH</dt><dd id="wethBalance">—</dd></div>
+<div><dt>Wallet SAMUSD</dt><dd id="tokenBalance">—</dd></div>
+<div><dt>Mint fee</dt><dd id="fee">—</dd></div>
+</dl>
+</section>
+<div class="grid">
+<section><form id="wrap"><h2>Wrap Sepolia ETH</h2><label for="wrap-amount">ETH amount</label><input id="wrap-amount" inputmode="decimal" required placeholder="0.01"><button disabled>Wrap ETH</button></form></section>
+<section><form id="deposit"><h2>Deposit collateral</h2><label for="deposit-amount">WETH amount</label><input id="deposit-amount" inputmode="decimal" required placeholder="0.01"><button disabled>Deposit WETH</button></form></section>
+<section><form id="mint"><h2>Mint SAMUSD</h2><label for="mint-amount">Amount to borrow</label><input id="mint-amount" inputmode="decimal" required placeholder="1"><p id="quote" class="muted">Enter an amount to preview the fee.</p><button disabled>Mint SAMUSD</button></form></section>
+<section><form id="repay"><h2>Repay debt</h2><label for="repay-amount">SAMUSD amount</label><input id="repay-amount" inputmode="decimal" required placeholder="1"><button disabled>Repay SAMUSD</button></form></section>
+<section><form id="withdraw"><h2>Withdraw collateral</h2><label for="withdraw-amount">WETH amount</label><input id="withdraw-amount" inputmode="decimal" required placeholder="0.01"><button disabled>Withdraw WETH</button></form></section>
+</div>
+<section id="admin" hidden aria-labelledby="admin-title">
+<h2 id="admin-title">Protocol administration</h2>
+<p id="adminStatus" class="muted"></p>
+<dl id="adminDetails"></dl>
+<form id="register">
+<h2>Add a workspace</h2>
+<p class="muted">Register an existing Sepolia deployment that you own. Workspace registrations are saved in this browser.</p>
+<label for="workspace-name">Workspace name</label><input id="workspace-name" maxlength="60" required>
+<label for="workspace-engine">Engine proxy address</label><input id="workspace-engine" required spellcheck="false">
+<label for="workspace-token">SAMUSD token proxy address</label><input id="workspace-token" required spellcheck="false">
+<button>Add workspace</button>
+</form>
+</section>
+<footer><a id="engineLink">Engine proxy</a><a id="tokenLink">SAMUSD token proxy</a><a id="treasuryLink" hidden>Treasury</a></footer>
+</main>
+<script>
+'use strict';
+const standardWorkspaces = [{
+  name: 'SAMUSD', engine: '0x453ad01e695730f7d17b46f160d3ee559c342ab4',
+  token: '0xb46f5d84dbd234bb760a26ac66db3b3b24942904',
+  previousEngine: '0xe855a346188b3a18921244def09574fbaf60c8f5'
+}];
+const registryKey = 'samusd.sepolia.workspaces.v1';
+const implementationSlot = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
+const addressPattern = /^0x[0-9a-fA-F]{40}$/;
+const SEPOLIA = '0xaa36a7';
+const explorer = 'https://sepolia.etherscan.io/address/';
+const engineABI = [
+  'function weth() view returns (address)', 'function stableCoin() view returns (address)',
+  'function owner() view returns (address)', 'function ethUsdPriceFeed() view returns (address)',
+  'function treasury() view returns (address)', 'function MINT_FEE_BPS() view returns (uint256)',
+  'function collateralDeposited(address) view returns (uint256)', 'function debt(address) view returns (uint256)',
+  'function getBorrowingLimit(address) view returns (uint256)', 'function depositCollateral(uint256)',
+  'function mintStableCoin(uint256)', 'function repayDebt(uint256)', 'function withdrawCollateral(uint256)'
+];
+const erc20ABI = [
+  'function balanceOf(address) view returns (uint256)',
+  'function allowance(address,address) view returns (uint256)',
+  'function approve(address,uint256) returns (bool)'
+];
+const byId = id => document.getElementById(id);
+const tokenABI = [...erc20ABI, 'function owner() view returns (address)', 'function engine() view returns (address)'];
+const sameAddress = (left, right) => left.toLowerCase() === right.toLowerCase();
+function validWorkspace(item) {
+  return item && typeof item.name === 'string' && item.name.trim().length > 0 &&
+    item.name.length <= 60 && addressPattern.test(item.engine) && addressPattern.test(item.token) &&
+    !sameAddress(item.engine, item.token);
+}
+let customWorkspaces = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(registryKey) ?? '[]');
+  if (Array.isArray(saved)) {
+    for (const item of saved.filter(validWorkspace)) {
+      if (![...standardWorkspaces, ...customWorkspaces].some(existing =>
+        sameAddress(existing.engine, item.engine) || sameAddress(existing.token, item.token))) {
+        customWorkspaces.push({name:item.name, engine:item.engine, token:item.token});
+      }
+    }
+  }
+} catch { /* The standard deployment remains available without local storage. */ }
+let selectedWorkspace = standardWorkspaces[0];
+const controls = document.querySelectorAll('form button, #refresh');
+function renderWorkspaces() {
+  const selector = byId('workspace');
+  selector.replaceChildren();
+  for (const workspace of [...standardWorkspaces, ...customWorkspaces]) {
+    const option = document.createElement('option');
+    option.value = workspace.engine.toLowerCase();
+    option.textContent = workspace.name;
+    selector.append(option);
+  }
+  selector.value = selectedWorkspace.engine.toLowerCase();
+  byId('engineLink').href = explorer + selectedWorkspace.engine;
+  byId('tokenLink').href = explorer + selectedWorkspace.token;
+}
+const fields = ['collateral', 'debt', 'available', 'wethBalance', 'tokenBalance', 'fee'];
+let wallet, session, feeBps, busy = false, revision = 0;
+let announcedMetaMask;
+const requestWalletProviders = () => window.dispatchEvent(new Event('eip6963:requestProvider'));
+window.addEventListener('eip6963:announceProvider', ({detail}) => {
+  if (detail?.info?.rdns === 'io.metamask' && typeof detail.provider?.request === 'function') {
+    announcedMetaMask = detail.provider;
+  }
+});
+requestWalletProviders();
+
+function findMetaMask() {
+  const injected = window.ethereum;
+  return announcedMetaMask ??
+    injected?.providers?.find(provider => provider.isMetaMask && typeof provider.request === 'function') ??
+    (injected?.isMetaMask && typeof injected.request === 'function' ? injected : undefined);
+}
+
+function walletHelp() {
+  if (location.protocol === 'file:' || window.self !== window.top) {
+    return 'Run npm run frontend, then open http://127.0.0.1:4173/ in a regular browser tab with MetaMask enabled.';
+  }
+  return 'MetaMask is unavailable on this page. Enable the extension and allow it to access this site, then reload.';
+}
+function say(message, error = false) {
+  byId('status').textContent = message;
+  byId('status').classList.toggle('error', error);
+}
+function syncButtons() {
+  byId('connect').disabled = busy;
+  byId('workspace').disabled = busy;
+  for (const button of controls) button.disabled = busy || !session;
+}
+function clearSession() {
+  revision++;
+  session = undefined;
+  feeBps = undefined;
+  for (const field of fields) byId(field).textContent = '—';
+  byId('treasuryLink').hidden = true;
+  byId('admin').hidden = true;
+  byId('adminDetails').replaceChildren();
+  byId('connect').textContent = 'Connect MetaMask';
+  updateQuote();
+  syncButtons();
+}
+function amount(id) {
+  const value = byId(id + '-amount').value.trim();
+  if (!/^\d+(?:\.\d{1,18})?$/.test(value)) throw new Error('Enter a positive amount, with up to 18 decimal places.');
+  const parsed = ethers.parseEther(value);
+  if (parsed <= 0n) throw new Error('Enter an amount greater than zero.');
+  return parsed;
+}
+function updateQuote() {
+  const quote = byId('quote');
+  quote.textContent = 'Enter an amount to preview the fee.';
+  if (feeBps === undefined || !byId('mint-amount').value.trim()) return;
+  try {
+    const gross = amount('mint');
+    const fee = gross * feeBps / 10000n;
+    quote.textContent = `You receive ${ethers.formatEther(gross - fee)} SAMUSD. Fee ${ethers.formatEther(fee)} SAMUSD.`;
+  } catch {
+    quote.textContent = 'Enter a valid SAMUSD amount.';
+  }
+}
+async function refresh(current) {
+  const {engine, token, weth, address} = current;
+  const [collateral, debt, limit, wethBalance, tokenBalance, fee, treasury] = await Promise.all([
+    engine.collateralDeposited(address), engine.debt(address),
+    engine.getBorrowingLimit(address).catch(() => null),
+    weth.balanceOf(address), token.balanceOf(address), engine.MINT_FEE_BPS(), engine.treasury()
+  ]);
+  if (current !== session) return;
+  const available = limit === null ? null : limit > debt ? limit - debt : 0n;
+  [collateral, debt, available, wethBalance, tokenBalance].forEach((value, index) => {
+    byId(fields[index]).textContent = value === null ? 'Unavailable' : ethers.formatEther(value);
+  });
+  feeBps = fee;
+  byId('fee').textContent = `${Number(fee) / 100}%`;
+  byId('treasuryLink').href = explorer + treasury;
+  byId('treasuryLink').hidden = false;
+  updateQuote();
+  await refreshAdmin(current, fee, treasury);
+}
+async function readImplementation(provider, proxy) {
+  return ethers.getAddress(ethers.dataSlice(await provider.getStorage(proxy, implementationSlot), 12));
+}
+async function refreshAdmin(current, fee, treasury) {
+  const {engine, token, address, provider, workspace, wethAddress} = current;
+  const [engineOwner, tokenOwner] = await Promise.all([engine.owner(), token.owner()]);
+  if (session !== current) return;
+  const ownsEngine = sameAddress(engineOwner, address);
+  const ownsToken = sameAddress(tokenOwner, address);
+  current.isAdmin = ownsEngine || ownsToken;
+  byId('admin').hidden = !current.isAdmin;
+  if (!current.isAdmin) return;
+
+  byId('adminStatus').textContent = ownsEngine && ownsToken ? 'You own both proxies.' :
+    ownsEngine ? 'You own the engine proxy.' : 'You own the token proxy.';
+  const list = byId('adminDetails');
+  list.replaceChildren();
+  const optional = read => Promise.resolve().then(read).catch(() => null);
+  const [engineImplementation, tokenImplementation, feed] = await Promise.all([
+    optional(() => readImplementation(provider, workspace.engine)),
+    optional(() => readImplementation(provider, workspace.token)),
+    optional(() => engine.ethUsdPriceFeed())
+  ]);
+  if (session !== current) return;
+  const details = [
+    ['Engine proxy', workspace.engine], ['Engine implementation', engineImplementation],
+    ['Engine owner', engineOwner], ['SAMUSD token proxy', workspace.token],
+    ['Token implementation', tokenImplementation], ['Token owner', tokenOwner],
+    ['WETH collateral', wethAddress], ['Chainlink ETH/USD feed', feed], ['Treasury', treasury]
+  ];
+  if (workspace.previousEngine) details.push(['Previous engine implementation', workspace.previousEngine]);
+  details.push(['Mint fee', `${Number(fee) / 100}%`]);
+  for (const [label, value] of details) {
+    const item = document.createElement('div');
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const description = document.createElement('dd');
+    if (value && addressPattern.test(value)) {
+      const link = document.createElement('a');
+      link.href = explorer + value;
+      link.textContent = value;
+      description.append(link);
+    } else {
+      description.textContent = value ?? 'Unavailable';
+    }
+    item.append(term, description);
+    list.append(item);
+  }
+}
+async function registerWorkspace() {
+  const current = session;
+  await ensureWallet(current);
+  if (!current.isAdmin) throw new Error('Connect an owner wallet to register a workspace.');
+  const workspace = {
+    name: byId('workspace-name').value.trim(), engine: byId('workspace-engine').value.trim(),
+    token: byId('workspace-token').value.trim()
+  };
+  if (!validWorkspace(workspace)) throw new Error('Enter a name and two distinct proxy addresses.');
+  workspace.engine = ethers.getAddress(workspace.engine.toLowerCase());
+  workspace.token = ethers.getAddress(workspace.token.toLowerCase());
+  if ([...standardWorkspaces, ...customWorkspaces].some(existing =>
+    sameAddress(existing.engine, workspace.engine) || sameAddress(existing.token, workspace.token))) {
+    throw new Error('A workspace already uses one of those proxies.');
+  }
+  const {provider, address} = current;
+  const candidateEngine = new ethers.Contract(workspace.engine, engineABI, provider);
+  const candidateToken = new ethers.Contract(workspace.token, tokenABI, provider);
+  const [engineOwner, tokenOwner, actualToken, actualEngine] = await Promise.all([
+    candidateEngine.owner(), candidateToken.owner(), candidateEngine.stableCoin(), candidateToken.engine(),
+    candidateEngine.MINT_FEE_BPS(), candidateEngine.treasury()
+  ]);
+  await ensureWallet(current);
+  if (!sameAddress(engineOwner, address) || !sameAddress(tokenOwner, address)) {
+    throw new Error('Your wallet must own both proxies for this workspace.');
+  }
+  if (!sameAddress(actualToken, workspace.token) || !sameAddress(actualEngine, workspace.engine)) {
+    throw new Error('The engine and token are not configured as a pair.');
+  }
+  const updated = [...customWorkspaces, workspace];
+  localStorage.setItem(registryKey, JSON.stringify(updated));
+  customWorkspaces = updated;
+  byId('register').reset();
+  renderWorkspaces();
+  say('Workspace added. Select it in the workspace menu.');
+}
+async function connect() {
+  if (!window.ethers) throw new Error('Could not load ethers. Check your internet connection and reload.');
+  if (!wallet) {
+    requestWalletProviders();
+    wallet = findMetaMask();
+    if (!wallet) throw new Error(walletHelp());
+    wallet.on?.('chainChanged', disconnected);
+    wallet.on?.('accountsChanged', disconnected);
+  }
+  await wallet.request({method:'eth_requestAccounts'});
+  if ((await wallet.request({method:'eth_chainId'})).toLowerCase() !== SEPOLIA) {
+    await wallet.request({method:'wallet_switchEthereumChain', params:[{chainId:SEPOLIA}]});
+  }
+  const started = revision;
+  const provider = new ethers.BrowserProvider(wallet);
+  const signer = await provider.getSigner();
+  const address = await signer.getAddress();
+  const workspace = selectedWorkspace;
+  const engine = new ethers.Contract(workspace.engine, engineABI, signer);
+  const [tokenAddress, wethAddress] = await Promise.all([engine.stableCoin(), engine.weth()]);
+  if (!sameAddress(tokenAddress, workspace.token)) throw new Error('The engine returned an unexpected token address.');
+  const token = new ethers.Contract(workspace.token, tokenABI, signer);
+  if (!sameAddress(await token.engine(), workspace.engine)) throw new Error('The token does not authorize this engine.');
+  if (started !== revision) throw new Error('Wallet changed while connecting. Connect again.');
+  const current = {
+    address, engine, token, provider, workspace, wethAddress,
+    weth: new ethers.Contract(wethAddress, [...erc20ABI, 'function deposit() payable'], signer)
+  };
+  session = current;
+  try {
+    await refresh(current);
+  } catch (error) {
+    if (session === current) clearSession();
+    throw error;
+  }
+  if (session !== current) throw new Error('Wallet changed while connecting. Connect again.');
+  byId('connect').textContent = `${address.slice(0, 6)}…${address.slice(-4)}`;
+  say(`Connected to ${workspace.name} on Ethereum Sepolia.`);
+}
+function disconnected() {
+  clearSession();
+  say('Wallet account or network changed. Connect again.');
+}
+async function ensureWallet(current) {
+  if (current !== session) throw new Error('Connect your Sepolia wallet first.');
+  const [chainId, accounts] = await Promise.all([
+    wallet.request({method:'eth_chainId'}), wallet.request({method:'eth_accounts'})
+  ]);
+  if (current !== session || chainId.toLowerCase() !== SEPOLIA ||
+      accounts[0]?.toLowerCase() !== current.address.toLowerCase()) {
+    throw new Error('Wallet changed. Reconnect on Ethereum Sepolia.');
+  }
+}
+async function send(current, label, submit) {
+  await ensureWallet(current);
+  say(`Confirm ${label} in MetaMask.`);
+  const transaction = await submit();
+  say(`Waiting for ${label}: ${transaction.hash}`);
+  const receipt = await transaction.wait();
+  if (!receipt || receipt.status !== 1) throw new Error(`${label} did not succeed.`);
+}
+async function approve(current, token, label, quantity) {
+  if (await token.allowance(current.address, current.workspace.engine) >= quantity) return;
+  await send(current, label, () => token.approve(current.workspace.engine, quantity));
+}
+const actions = {
+  wrap: (current, value) => send(current, 'wrap', () => current.weth.deposit({value})),
+  async deposit(current, value) {
+    await approve(current, current.weth, 'WETH approval', value);
+    await send(current, 'deposit', () => current.engine.depositCollateral(value));
+  },
+  mint: (current, value) => send(current, 'mint', () => current.engine.mintStableCoin(value)),
+  async repay(current, value) {
+    await approve(current, current.token, 'SAMUSD approval', value);
+    await send(current, 'repayment', () => current.engine.repayDebt(value));
+  },
+  withdraw: (current, value) => send(current, 'withdrawal', () => current.engine.withdrawCollateral(value))
+};
+async function perform(work) {
+  if (busy) return;
+  busy = true;
+  syncButtons();
+  try { await work(); }
+  catch (error) { say(error.shortMessage ?? error.message ?? String(error), true); }
+  finally { busy = false; syncButtons(); }
+}
+renderWorkspaces();
+byId('workspace').addEventListener('change', () => {
+  if (busy) return;
+  const target = byId('workspace').value;
+  selectedWorkspace = [...standardWorkspaces, ...customWorkspaces].find(item => item.engine.toLowerCase() === target)
+    ?? standardWorkspaces[0];
+  const wasConnected = Boolean(session);
+  clearSession();
+  renderWorkspaces();
+  if (wasConnected) void perform(connect);
+  else say('Connect your wallet to view this workspace.');
+});
+byId('register').addEventListener('submit', event => {
+  event.preventDefault();
+  void perform(registerWorkspace);
+});
+byId('connect').addEventListener('click', () => perform(connect));
+byId('refresh').addEventListener('click', () => perform(async () => {
+  const current = session;
+  await ensureWallet(current);
+  await refresh(current);
+  if (session === current) say('Position refreshed.');
+}));
+byId('mint-amount').addEventListener('input', updateQuote);
+for (const [name, action] of Object.entries(actions)) {
+  byId(name).addEventListener('submit', event => {
+    event.preventDefault();
+    void perform(async () => {
+      const current = session;
+      await ensureWallet(current);
+      await action(current, amount(name));
+      if (session !== current) return;
+      try {
+        await refresh(current);
+        if (session === current) say('Transaction confirmed.');
+      } catch {
+        if (session === current) say('Transaction confirmed. Use Refresh to update your balances.');
+      }
+    });
+  });
+}
+</script>
+</body>
+</html>
